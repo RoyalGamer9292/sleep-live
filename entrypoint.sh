@@ -2,14 +2,61 @@
 # 432Hz Deep Sleep — 24/7 loop stream from a Koyeb free container.
 # Env vars (set in Koyeb dashboard, never commit them):
 #   STREAM_KEY  - YouTube stream key (Studio > Go live > Streaming software)
-#   VIDEO1_URL  - public download URL of video 1 MP4 (GitHub Release asset)
-#   VIDEO2_URL  - public download URL of video 2 MP4 (GitHub Release asset)
+#   VIDEO1_URL  - Google Drive direct download URL of the live video:
+#                 https://drive.google.com/uc?export=download&id=<FILE_ID>
+#                 (file shared as "Anyone with the link")
+#   VIDEO2_URL  - same as VIDEO1_URL when only ONE video loops
+#                 (set a different Drive link to loop two videos)
 set -e
+
+is_mp4() {
+  ffprobe -v error -show_entries format=format_name -of csv=p=0 "$1" 2>/dev/null | grep -qi mp4
+}
+
+# Google Drive shows a "virus scan" warning page for files > 100 MB.
+# The real file only downloads after a confirm step (cookie or uuid).
+download_drive() { # $1 = url, $2 = out
+  local url="$1" out="$2" confirm uuid i
+  i=1
+  while [ "$i" -le 3 ]; do
+    echo "download attempt $i: $out"
+    rm -f /tmp/cookies.txt /tmp/dl_page.html
+    curl -s -c /tmp/cookies.txt -L "$url" -o /tmp/dl_page.html
+    if is_mp4 /tmp/dl_page.html; then
+      mv /tmp/dl_page.html "$out"; return 0
+    fi
+    # attempt A: download_warning cookie value
+    confirm=$(awk '$6 ~ /download_warning/ {print $7}' /tmp/cookies.txt 2>/dev/null | tail -1)
+    if [ -n "$confirm" ]; then
+      curl -s -L -b /tmp/cookies.txt "${url}&confirm=${confirm}" -o "$out"
+      if is_mp4 "$out"; then return 0; fi
+    fi
+    # attempt B: confirm=t + uuid from the warning page's hidden form fields
+    # (Drive serves the warning at drive.google.com, the file itself at
+    # drive.usercontent.google.com — verified 26 Nov 23:05)
+    uuid=$(grep -o 'name="uuid" value="[^"]*"' /tmp/dl_page.html 2>/dev/null | head -1 | sed 's/.*value="//;s/"$//')
+    fileid=$(printf '%s' "$url" | sed 's/.*[?&]id=//;s/&.*//')
+    if [ -n "$uuid" ] && [ -n "$fileid" ]; then
+      curl -s -L -b /tmp/cookies.txt "https://drive.usercontent.google.com/download?id=${fileid}&export=download&confirm=t&uuid=${uuid}" -o "$out"
+      if is_mp4 "$out"; then return 0; fi
+    fi
+    echo "attempt $i failed (not an mp4 yet), retrying in 10s..."
+    sleep 10
+    i=$((i + 1))
+  done
+  echo "FATAL: could not download a valid mp4 from $url" >&2
+  return 1
+}
+
 echo "downloading videos..."
-curl -L -o /tmp/v1.mp4 "$VIDEO1_URL"
-curl -L -o /tmp/v2.mp4 "$VIDEO2_URL"
-ls -lh /tmp/v1.mp4 /tmp/v2.mp4
-printf "file '/tmp/v1.mp4'\nfile '/tmp/v2.mp4'\n" > /tmp/playlist.txt
+download_drive "$VIDEO1_URL" /tmp/v1.mp4
+if [ -n "$VIDEO2_URL" ] && [ "$VIDEO2_URL" != "$VIDEO1_URL" ]; then
+  download_drive "$VIDEO2_URL" /tmp/v2.mp4
+  printf "file '/tmp/v1.mp4'\nfile '/tmp/v2.mp4'\n" > /tmp/playlist.txt
+else
+  printf "file '/tmp/v1.mp4'\nfile '/tmp/v1.mp4'\n" > /tmp/playlist.txt
+fi
+ls -lh /tmp/v1.mp4 /tmp/v2.mp4 2>/dev/null || ls -lh /tmp/v1.mp4
 # tiny HTTP server so UptimeRobot pings keep the free instance awake
 python3 -m http.server "${PORT:-8000}" --directory /tmp >/tmp/http.log 2>&1 &
 RTMP="rtmp://a.rtmp.youtube.com/live2/$STREAM_KEY"

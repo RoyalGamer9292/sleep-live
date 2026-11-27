@@ -13,19 +13,22 @@
 ## Deploy steps
 1. GitHub pe repo banao (e.g. `sleep-live`), is folder ki 2 files daalo:
    `Dockerfile` + `entrypoint.sh`.
-2. Dono MP4 ko GitHub Release assets ke roop me upload karo (repo →
-   Releases → Draft a new release → video files attach karo). Release
-   asset ke download links note karo — ye `VIDEO1_URL` / `VIDEO2_URL` hain.
-   (Seedha repo me commit mat karo — GitHub 100 MB se badi file allow
-   nahi karta.)
+2. Live video ko **Google Drive** pe upload karo, phir file → Share →
+   Link settings → **"Anyone with the link"** (Viewer). File ka link
+   kholo, usme se FILE_ID nikalo, aur ye URL banao:
+   `https://drive.google.com/uc?export=download&id=FILE_ID`
+   Ye `VIDEO1_URL` hai. (Dropbox try kiya tha — uske file links public
+   nahi hote, isliye Drive.)
+   Live me **ek hi video** loop hoti hai, isliye `VIDEO2_URL` me wahi
+   link dobara daal do.
 3. Koyeb dashboard → Create Service → Web Service → GitHub repo select karo.
    - Instance: **Free / Eco (Nano)**
    - Region: Frankfurt (free tier wahi milta hai)
    - Port: 8000 (Dockerfile `PORT` env pe health server chalata hai)
    - Env vars set karo (kabhi commit mat karna):
      - `STREAM_KEY` = YouTube stream key
-     - `VIDEO1_URL` = video 1 ka Release download link
-     - `VIDEO2_URL` = video 2 ka Release download link
+     - `VIDEO1_URL` = live video ka Drive direct download link
+     - `VIDEO2_URL` = wahi link dobara (ek video loop ke liye)
    - Deploy dabao. Pehli baar videos download hone me 2-3 minute lagenge,
      phir stream start.
 4. UptimeRobot → Add Monitor → HTTP(s) → URL:
@@ -34,7 +37,9 @@
 5. YouTube Studio → Go live me dekho — stream "Live" dikhna chahiye.
 
 ## Kaise kaam karta hai
-- Container dono videos ko baari-baari loop karta hai (video 1 → video 2 → ...)
+- Container ek video ko baari-baari loop karta hai (Drive se download,
+  phir 24/7 repeat; Drive 100 MB se badi file pe ek confirm step mangta
+  hai — entrypoint.sh wo khud handle karta hai)
 - Har 11 ghante me ffmpeg khud restart hota hai (12h se chhota session =
   watch hours count hote rahte hain)
 - Koyeb free instance ka koi persistent disk nahi — container restart ho to
