@@ -1,0 +1,23 @@
+# Render Blueprint — 432Hz Deep Sleep 24/7 live loop (free tier).
+# Same container as the Koyeb setup (Dockerfile + entrypoint.sh in this repo).
+# Deploy: Render dashboard -> New -> Blueprint -> connect this repo.
+# STREAM_KEY is prompted at deploy time (sync: false): paste your YouTube
+# stream key there, never in chat. VIDEO1_URL / VIDEO2_URL are the public
+# Google Drive direct-download links of video 4 (the live-loop video).
+# Free tier sleeps after ~15 min idle — point UptimeRobot (or any monitor)
+# at the service URL every 5 min to keep it awake, same as Koyeb.
+services:
+  - type: web
+    name: sleep-live
+    env: docker
+    plan: free
+    region: frankfurt
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /
+    envVars:
+      - key: STREAM_KEY
+        sync: false
+      - key: VIDEO1_URL
+        value: https://drive.google.com/uc?export=download&id=148qj15pZRikkBwSOg6RmICoyBKw4oocA
+      - key: VIDEO2_URL
+        value: https://drive.google.com/uc?export=download&id=148qj15pZRikkBwSOg6RmICoyBKw4oocA
