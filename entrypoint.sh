@@ -1,12 +1,16 @@
 #!/bin/sh
-# 432Hz Deep Sleep — 24/7 loop stream from a Koyeb free container.
-# Env vars (set in Koyeb dashboard, never commit them):
+# 432Hz Deep Sleep — 24/7 loop stream from a free container (Koyeb / Render).
+# Env vars (set in the service dashboard, never commit them):
 #   STREAM_KEY  - YouTube stream key (Studio > Go live > Streaming software)
 #   VIDEO1_URL  - Google Drive direct download URL of the live video:
 #                 https://drive.google.com/uc?export=download&id=<FILE_ID>
 #                 (file shared as "Anyone with the link")
 #   VIDEO2_URL  - same as VIDEO1_URL when only ONE video loops
 #                 (set a different Drive link to loop two videos)
+#   LOOP_RESTART_PAUSE_SEC - pause (seconds) between 11h sessions so YouTube
+#                 ends the old live event before the reconnect starts a new
+#                 one. Default 600 (10 min). Set 0 for continuous mode
+#                 (no pause — use after monetization, when restarts are unneeded).
 set -e
 
 is_mp4() {
@@ -61,12 +65,21 @@ ls -lh /tmp/v1.mp4 /tmp/v2.mp4 2>/dev/null || ls -lh /tmp/v1.mp4
 python3 -m http.server "${PORT:-8000}" --directory /tmp >/tmp/http.log 2>&1 &
 RTMP="rtmp://a.rtmp.youtube.com/live2/$STREAM_KEY"
 # restart ffmpeg every 11h so each live session stays under 12h
-# (YouTube counts watch time from replays < 12h toward the 4,000 hours)
+# (YouTube counts watch time from replays < 12h toward the 4,000 hours),
+# then PAUSE before reconnecting: an immediate reconnect resumes the SAME
+# live event, so the event would keep growing past 12h. The pause lets
+# YouTube end the old event, so the reconnect starts a NEW live event.
+# LOOP_RESTART_PAUSE_SEC (default 600 = 10 min); 0 = no pause (continuous).
+PAUSE="${LOOP_RESTART_PAUSE_SEC:-600}"
 while true; do
   echo "[$(date '+%d %b %H:%M')] starting stream (11h session)..."
   timeout 39600 ffmpeg -hide_banner -loglevel error -re \
     -f concat -safe 0 -stream_loop -1 -i /tmp/playlist.txt \
     -c copy -f flv "$RTMP" || true
-  echo "[$(date '+%d %b %H:%M')] session ended, restarting in 20s..."
-  sleep 20
+  if [ "$PAUSE" -gt 0 ] 2>/dev/null; then
+    echo "[$(date '+%d %b %H:%M')] session ended, pausing ${PAUSE}s so YouTube ends the old event..."
+    sleep "$PAUSE"
+  else
+    echo "[$(date '+%d %b %H:%M')] session ended, restarting immediately (no pause)..."
+  fi
 done
