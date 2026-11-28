@@ -18,6 +18,14 @@
 #                 (no pause — use after monetization, when restarts are unneeded).
 set -e
 
+# Trim accidental whitespace from pasted env vars (a trailing space in
+# VIDEO2_URL silently breaks the PIPE_MODE equality test below, and a
+# trailing space in STREAM_KEY breaks the RTMP URL). URLs and keys never
+# contain spaces, so stripping all whitespace is safe.
+VIDEO1_URL=$(printf '%s' "$VIDEO1_URL" | tr -d '[:space:]')
+VIDEO2_URL=$(printf '%s' "$VIDEO2_URL" | tr -d '[:space:]')
+STREAM_KEY=$(printf '%s' "$STREAM_KEY" | tr -d '[:space:]')
+
 is_mp4() {
   ffprobe -v error -show_entries format=format_name -of csv=p=0 "$1" 2>/dev/null | grep -qi mp4
 }
@@ -111,7 +119,7 @@ stream_youtube() { # $1 = url, $2 = rtmp
     yt-dlp --no-playlist \
       -f 'bv*[height<=1080][ext=mp4][vcodec^=avc]+ba[ext=m4a]/bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/b' \
       --merge-output-format mkv -o - "$url" \
-      | timeout 39600 ffmpeg -hide_banner -loglevel error -re -i - -c copy -f flv "$rtmp"
+      | timeout 39600 ffmpeg -hide_banner -loglevel info -re -i - -c copy -f flv "$rtmp"
     now=$(date +%s)
     if [ $((now - started)) -ge 60 ]; then
       return 0
@@ -135,6 +143,9 @@ case "$VIDEO1_URL" in
     fi
     ;;
 esac
+# Diagnostic: show which path was taken and confirm the key is present
+# (key length only — never print the key itself).
+echo "config: PIPE_MODE=$PIPE_MODE video1=$VIDEO1_URL video2_set=$([ -n "$VIDEO2_URL" ] && echo yes || echo no) stream_key_len=${#STREAM_KEY}"
 if [ "$PIPE_MODE" = "1" ]; then
   echo "pipe mode: streaming $VIDEO1_URL without downloading"
 else
@@ -163,7 +174,7 @@ while true; do
   if [ "$PIPE_MODE" = "1" ]; then
     stream_youtube "$VIDEO1_URL" "$RTMP" || true
   else
-    timeout 39600 ffmpeg -hide_banner -loglevel error -re \
+    timeout 39600 ffmpeg -hide_banner -loglevel info -re \
       -f concat -safe 0 -stream_loop -1 -i /tmp/playlist.txt \
       -c copy -f flv "$RTMP" || true
   fi
