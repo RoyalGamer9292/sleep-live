@@ -6,8 +6,10 @@
 #                 download link (https://drive.google.com/uc?export=download&id=<FILE_ID>,
 #                 file shared as "Anyone with the link") or a YouTube watch
 #                 URL (https://www.youtube.com/watch?v=<ID> or https://youtu.be/<ID>).
-#                 Drive links use the confirm-token flow below; YouTube links
-#                 are downloaded with yt-dlp (best 1080p mp4, or best mp4).
+#                 Drive links use the confirm-token flow below; a single
+#                 YouTube link streams via pipe (no download, see
+#                 stream_youtube); two different YouTube links are
+#                 downloaded with yt-dlp (best 1080p mp4, or best mp4).
 #   VIDEO2_URL  - same as VIDEO1_URL when only ONE video loops
 #                 (set a different URL to loop two videos)
 #   LOOP_RESTART_PAUSE_SEC - pause (seconds) between 11h sessions so YouTube
@@ -89,15 +91,63 @@ download_video() { # $1 = url, $2 = out
   esac
 }
 
-echo "downloading videos..."
-download_video "$VIDEO1_URL" /tmp/v1.mp4
-if [ -n "$VIDEO2_URL" ] && [ "$VIDEO2_URL" != "$VIDEO1_URL" ]; then
-  download_video "$VIDEO2_URL" /tmp/v2.mp4
-  printf "file '/tmp/v1.mp4'\nfile '/tmp/v2.mp4'\n" > /tmp/playlist.txt
+# YouTube single-video loop: stream WITHOUT downloading the file.
+# Render's free disk cannot hold a 15 GB download, so yt-dlp passes the
+# direct googlevideo URLs to its merger, which muxes to stdout as MKV
+# (streamable — mp4-to-stdout would need faststart). ffmpeg reads the
+# MKV from stdin and copies h264+aac to RTMP. Verified 28 Nov: a 45s
+# pipe test of V8 produced valid 1080p h264 + AAC with zero disk use.
+# One pipe = one full playthrough (~11h for V8), which matches the 11h
+# session timeout; the loop restarts it next session. The 11h limit is
+# enforced on ffmpeg (timeout kills it, the pipe breaks, yt-dlp dies on
+# SIGPIPE). A fast failure (<60s, e.g. yt-dlp bot-check) is retried 3x;
+# a real session is never retried mid-session.
+stream_youtube() { # $1 = url, $2 = rtmp
+  local url="$1" rtmp="$2" attempt started now
+  attempt=1
+  while [ "$attempt" -le 3 ]; do
+    echo "stream attempt $attempt (pipe, no download): $url"
+    started=$(date +%s)
+    yt-dlp --no-playlist \
+      -f 'bv*[height<=1080][ext=mp4][vcodec^=avc]+ba[ext=m4a]/bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/b' \
+      --merge-output-format mkv -o - "$url" \
+      | timeout 39600 ffmpeg -hide_banner -loglevel error -re -i - -c copy -f flv "$rtmp"
+    now=$(date +%s)
+    if [ $((now - started)) -ge 60 ]; then
+      return 0
+    fi
+    echo "pipe failed fast after $((now - started))s, retrying in 10s..."
+    sleep 10
+    attempt=$((attempt + 1))
+  done
+  echo "FATAL: pipe failed 3 times fast — giving up this session" >&2
+  return 1
+}
+
+# A single YouTube video loops via pipe (no /tmp download). Any other
+# combination (Drive, or two different videos) uses the download +
+# concat path, which needs local files.
+PIPE_MODE=0
+case "$VIDEO1_URL" in
+  *youtube.com/*|*youtu.be/*)
+    if [ -z "$VIDEO2_URL" ] || [ "$VIDEO2_URL" = "$VIDEO1_URL" ]; then
+      PIPE_MODE=1
+    fi
+    ;;
+esac
+if [ "$PIPE_MODE" = "1" ]; then
+  echo "pipe mode: streaming $VIDEO1_URL without downloading"
 else
-  printf "file '/tmp/v1.mp4'\nfile '/tmp/v1.mp4'\n" > /tmp/playlist.txt
+  echo "downloading videos..."
+  download_video "$VIDEO1_URL" /tmp/v1.mp4
+  if [ -n "$VIDEO2_URL" ] && [ "$VIDEO2_URL" != "$VIDEO1_URL" ]; then
+    download_video "$VIDEO2_URL" /tmp/v2.mp4
+    printf "file '/tmp/v1.mp4'\nfile '/tmp/v2.mp4'\n" > /tmp/playlist.txt
+  else
+    printf "file '/tmp/v1.mp4'\nfile '/tmp/v1.mp4'\n" > /tmp/playlist.txt
+  fi
+  ls -lh /tmp/v1.mp4 /tmp/v2.mp4 2>/dev/null || ls -lh /tmp/v1.mp4
 fi
-ls -lh /tmp/v1.mp4 /tmp/v2.mp4 2>/dev/null || ls -lh /tmp/v1.mp4
 # tiny HTTP server so UptimeRobot pings keep the free instance awake
 python3 -m http.server "${PORT:-8000}" --directory /tmp >/tmp/http.log 2>&1 &
 RTMP="rtmp://a.rtmp.youtube.com/live2/$STREAM_KEY"
@@ -110,9 +160,13 @@ RTMP="rtmp://a.rtmp.youtube.com/live2/$STREAM_KEY"
 PAUSE="${LOOP_RESTART_PAUSE_SEC:-600}"
 while true; do
   echo "[$(date '+%d %b %H:%M')] starting stream (11h session)..."
-  timeout 39600 ffmpeg -hide_banner -loglevel error -re \
-    -f concat -safe 0 -stream_loop -1 -i /tmp/playlist.txt \
-    -c copy -f flv "$RTMP" || true
+  if [ "$PIPE_MODE" = "1" ]; then
+    stream_youtube "$VIDEO1_URL" "$RTMP" || true
+  else
+    timeout 39600 ffmpeg -hide_banner -loglevel error -re \
+      -f concat -safe 0 -stream_loop -1 -i /tmp/playlist.txt \
+      -c copy -f flv "$RTMP" || true
+  fi
   if [ "$PAUSE" -gt 0 ] 2>/dev/null; then
     echo "[$(date '+%d %b %H:%M')] session ended, pausing ${PAUSE}s so YouTube ends the old event..."
     sleep "$PAUSE"
