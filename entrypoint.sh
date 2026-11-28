@@ -2,11 +2,14 @@
 # 432Hz Deep Sleep — 24/7 loop stream from a free container (Koyeb / Render).
 # Env vars (set in the service dashboard, never commit them):
 #   STREAM_KEY  - YouTube stream key (Studio > Go live > Streaming software)
-#   VIDEO1_URL  - Google Drive direct download URL of the live video:
-#                 https://drive.google.com/uc?export=download&id=<FILE_ID>
-#                 (file shared as "Anyone with the link")
+#   VIDEO1_URL  - URL of the live video, either a Google Drive direct
+#                 download link (https://drive.google.com/uc?export=download&id=<FILE_ID>,
+#                 file shared as "Anyone with the link") or a YouTube watch
+#                 URL (https://www.youtube.com/watch?v=<ID> or https://youtu.be/<ID>).
+#                 Drive links use the confirm-token flow below; YouTube links
+#                 are downloaded with yt-dlp (best 1080p mp4, or best mp4).
 #   VIDEO2_URL  - same as VIDEO1_URL when only ONE video loops
-#                 (set a different Drive link to loop two videos)
+#                 (set a different URL to loop two videos)
 #   LOOP_RESTART_PAUSE_SEC - pause (seconds) between 11h sessions so YouTube
 #                 ends the old live event before the reconnect starts a new
 #                 one. Default 600 (10 min). Set 0 for continuous mode
@@ -52,10 +55,44 @@ download_drive() { # $1 = url, $2 = out
   return 1
 }
 
+# YouTube: download the video with yt-dlp (best 1080p mp4, or best mp4).
+# Prefer H.264 video first: the RTMP/FLV ingest path is proven with h264
+# (AV1 over RTMP is not guaranteed to be accepted); fall back to any mp4.
+# --no-playlist so a watch URL carrying &list=... downloads only the video.
+download_youtube() { # $1 = url, $2 = out
+  local url="$1" out="$2" i
+  i=1
+  while [ "$i" -le 3 ]; do
+    echo "download attempt $i: $out (yt-dlp)"
+    rm -f "$out"
+    if yt-dlp --no-playlist \
+        -f 'bv*[height<=1080][ext=mp4][vcodec^=avc]+ba[ext=m4a]/bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/b' \
+        --merge-output-format mp4 -o "$out" "$url" \
+        && is_mp4 "$out"; then
+      return 0
+    fi
+    echo "attempt $i failed (not an mp4 yet), retrying in 10s..."
+    sleep 10
+    i=$((i + 1))
+  done
+  echo "FATAL: could not download a valid mp4 from $url" >&2
+  return 1
+}
+
+# Pick the downloader by URL type. Drive keeps the confirm-token flow;
+# YouTube watch / youtu.be links go through yt-dlp.
+download_video() { # $1 = url, $2 = out
+  case "$1" in
+    *drive.google.com*) download_drive "$1" "$2" ;;
+    *youtube.com/*|*youtu.be/*) download_youtube "$1" "$2" ;;
+    *) echo "FATAL: unsupported VIDEO URL (need drive.google.com or youtube.com/youtu.be): $1" >&2; return 1 ;;
+  esac
+}
+
 echo "downloading videos..."
-download_drive "$VIDEO1_URL" /tmp/v1.mp4
+download_video "$VIDEO1_URL" /tmp/v1.mp4
 if [ -n "$VIDEO2_URL" ] && [ "$VIDEO2_URL" != "$VIDEO1_URL" ]; then
-  download_drive "$VIDEO2_URL" /tmp/v2.mp4
+  download_video "$VIDEO2_URL" /tmp/v2.mp4
   printf "file '/tmp/v1.mp4'\nfile '/tmp/v2.mp4'\n" > /tmp/playlist.txt
 else
   printf "file '/tmp/v1.mp4'\nfile '/tmp/v1.mp4'\n" > /tmp/playlist.txt
